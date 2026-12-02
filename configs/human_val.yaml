@@ -1,0 +1,7 @@
+seed: 42
+data_dir: artifacts/data
+artifacts_dir: artifacts
+split_path: artifacts/splits/cifar10_split.json
+output_dir: results/human_validation
+n_samples: 100
+smoke_mode: false

@@ -1,0 +1,52 @@
+experiment: exp3_time_budget
+data_dir: artifacts/data
+artifacts_dir: artifacts
+results_dir: results
+reference_exp1_dir: results/exp1_main
+reference_budget: 1000
+reference_selector: M8
+split_path: artifacts/splits/cifar10_split.json
+split_seed: 42
+eval_fraction: 0.80
+pool: eval_pool
+smoke_mode: false
+max_queries: 20000
+default_seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+selector_params:
+  batch_size: 50
+  m_div: 512
+  bandit_epsilon: 0.1
+  bandit_epochs: 10
+  bandit_lr: 1.0e-3
+  bandit_batch_size: 64
+  m7_init_frac: 0.2
+  m7_time_init: 200
+  b0: 100
+  m_candidates: 4096
+  k_cap: 3
+  beta: 1.0
+  alpha: 0.5
+  sigma_pert: 0.1
+  v_min: 10
+  ensemble_size: 5
+  lgbm_n_estimators: 50
+  lgbm_max_depth: 5
+  lgbm_num_leaves: 15
+  lgbm_lr: 0.1
+  lgbm_min_child_samples: 10
+  lgbm_subsample_for_bin: 2000
+
+selectors:
+  - M1
+  - M2
+  - M3
+  - M4
+  - M5
+  - M6
+  - M7
+  - M8
+
+muts:
+  - resnet56
+  - vit_l16

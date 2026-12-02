@@ -1,0 +1,64 @@
+seed: 42
+data_dir: artifacts/data
+artifacts_dir: artifacts
+split_path: artifacts/splits/cifar10_split.json
+split_seed: 42
+eval_fraction: 0.80
+
+features:
+  pca_dim: 32
+  k_nn: 10
+  batch_size: 128
+
+calibration:
+  validity_threshold: 0.85
+  shrink_factor: 0.9
+  max_steps: 10
+  calibration_seed: 42
+  initial_caps:
+    rotation: 30.0
+    translation: 4.0
+    brightness: 0.4
+    gaussian_noise: 0.15
+    blur: 2.0
+
+mut_accuracy_thresholds:
+  resnet20: 0.91
+  resnet56: 0.93
+  vgg16_bn: 0.93
+  mobilenetv2: 0.93
+  vit_s16: 0.95
+  vit_l16: 0.96
+
+vit_finetune:
+  vit_s16:
+    epochs: 5
+    batch_size: 64
+    lr: 1.0e-4
+    weight_decay: 0.01
+    grad_accum_steps: 1
+    seed: 42
+    num_workers: 2
+  vit_l16:
+    epochs: 5
+    batch_size: 32
+    lr: 5.0e-5
+    weight_decay: 0.01
+    grad_accum_steps: 2
+    seed: 42
+    num_workers: 2
+
+validity_finetune:
+  clean_acc_threshold: 0.90
+  corrupted_acc_threshold: 0.80
+  epochs: 5
+  batch_size: 64
+  lr: 2.0e-4
+  weight_decay: 0.01
+  grad_accum_steps: 1
+  base_seed: 42
+  num_workers: 2
+  models:
+    - densenet121
+    - convnext_tiny
+    - efficientnet_b0
