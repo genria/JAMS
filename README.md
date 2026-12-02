@@ -7,8 +7,8 @@ Implementation and evaluation suite for **JAMS (Joint, Adaptive Metamorphic Sele
 - `Containerfile` — Lean `ubuntu:26.04` image using `uv` exclusively (Python 3.12, CUDA 12.8 PyTorch).
 - `pyproject.toml` & `uv.lock` — Pinned dependencies and strict `ruff` + `pylint` (10.00/10) configurations.
 - `configs/` — YAML experiment configs (`assets.yaml`, `smoke.yaml`, `exp1_main.yaml`, `exp2_ablations.yaml`, `exp3_time_budget.yaml`, `human_val.yaml`).
-- `src/jams/` — Core package (`seeding.py`, `data.py`, `transforms.py`, `features.py`, `models.py`, `validity.py`, `selectors.py`, `runner.py`, `metrics.py`).
-- `scripts/` — CLI entrypoints (`check_gpu.py`, `prepare_assets.py`, `run_experiment.py`, `run_time_budget.py`, `aggregate_results.py`, `export_human_validation.py`, `score_human_validation.py`).
+- `src/jams/` — Core package (`seeding.py`, `data.py`, `transforms.py`, `features.py`, `models.py`, `validity.py`, `selectors.py`, `runner.py`, `metrics.py`, `figures.py`).
+- `scripts/` — CLI entrypoints (`check_gpu.py`, `prepare_assets.py`, `run_experiment.py`, `run_time_budget.py`, `aggregate_results.py`, `generate_figures.py`, `export_human_validation.py`, `score_human_validation.py`).
 - `tests/` — Focused `pytest` suite (`test_splits.py`, `test_no_leakage.py`, `test_metrics.py`, `test_seeding.py`).
 
 ## Quickstart (Persistent Podman Container)
@@ -57,8 +57,11 @@ podman exec jams uv run python scripts/run_experiment.py --config configs/exp2_a
 # Exp 3: Wall-clock time-budgeted comparison (10 seeds)
 podman exec jams uv run python scripts/run_time_budget.py --config configs/exp3_time_budget.yaml --seeds 0 1 2 3 4 5 6 7 8 9
 
-# Exp 4: Regenerate all summary tables and statistical tests from raw files
+# Exp 4: Regenerate all summary tables, statistical tests, figures, and report.md from raw files
 podman exec jams uv run python scripts/aggregate_results.py --results-dir results --output-dir results/summary
+
+# Optional: regenerate figures and report.md only from existing summary CSVs
+podman exec jams uv run python scripts/generate_figures.py --summary-dir results/summary --results-dir results
 
 # Exp 5a & 5b: Export blinded human-validation sample and score annotations
 podman exec jams uv run python scripts/export_human_validation.py --config configs/human_val.yaml

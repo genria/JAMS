@@ -1,12 +1,12 @@
 # Copyright (c) 2026 JAMS Authors.
-"""Exp 4: Aggregate raw per-seed outputs into CSV/Markdown tables and statistical tests."""
+"""Exp 4: Aggregate raw per-seed outputs into CSV/Markdown tables, figures, and statistics."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ import pandas as pd
 
 from jams.data import build_pool, load_cifar10_test_tensors, load_split, select_stratified_subset
 from jams.features import load_pool_features
+from jams.figures import generate_figures_and_report
 from jams.metrics import cluster_pooled_faults, compare_against_jams
 
 LOGGER = logging.getLogger(__name__)
@@ -35,6 +36,11 @@ def _parse_args() -> argparse.Namespace:
         type=Path,
         default=Path("artifacts"),
         help="Artifacts directory containing splits and cached features.",
+    )
+    parser.add_argument(
+        "--no-figures",
+        action="store_true",
+        help="Skip optional matplotlib figure generation.",
     )
     return parser.parse_args()
 
@@ -61,13 +67,21 @@ def _save_table(df: pd.DataFrame, output_dir: Path, stem: str) -> None:
     (output_dir / f"{stem}.md").write_text(_df_to_markdown(df), encoding="utf-8")
 
 
+def _sample_std(values: pd.Series) -> float:
+    """Return sample standard deviation (``ddof=1`` when ``n > 1``, else ``0.0``)."""
+    clean = values.dropna().to_numpy(dtype=np.float64)
+    if clean.size <= 1:
+        return 0.0
+    return float(np.std(clean, ddof=1))
+
+
 def _fmt_mean_std(values: pd.Series, decimals: int = 2) -> str:
-    """Format a numeric series as ``mean ± std``."""
+    """Format a numeric series as ``mean ± std`` using sample standard deviation."""
     clean = values.dropna().to_numpy(dtype=np.float64)
     if clean.size == 0:
         return "NaN"
     mean = float(np.mean(clean))
-    std = float(np.std(clean, ddof=0))
+    std = float(np.std(clean, ddof=1)) if clean.size > 1 else 0.0
     return f"{mean:.{decimals}f} ± {std:.{decimals}f}"
 
 
@@ -137,13 +151,35 @@ def _discover_runs(results_dir: Path) -> list[dict[str, Any]]:
     return runs
 
 
+def _build_clustering_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand ``runs`` with Exp 1 ``M8`` reference entries for each ``exp2_ablations`` slice."""
+    expanded = list(runs)
+    m8_index: dict[tuple[str, str, int], dict[str, Any]] = {
+        (run["mut"], run["budget_tag"], run["seed"]): run
+        for run in runs
+        if run["experiment"] == "exp1_main" and run["selector"] == "M8"
+    }
+    ablation_slices = {
+        (run["mut"], run["budget_tag"], run["seed"])
+        for run in runs
+        if run["experiment"] == "exp2_ablations"
+    }
+    for slice_key in sorted(ablation_slices):
+        m8_run = m8_index.get(slice_key)
+        if m8_run is not None:
+            ref_run = dict(m8_run)
+            ref_run["experiment"] = "exp2_ablations"
+            expanded.append(ref_run)
+    return expanded
+
+
 def _cluster_single_group(
     group_key: tuple[str, str, str, int],
     group_runs: list[dict[str, Any]],
     embedding_lookup: dict[int, np.ndarray],
     median_dist: float,
 ) -> tuple[dict[tuple[str, str, str, int, str, int], dict[str, int]], list[dict[str, Any]]]:
-    """Compute HDBSCAN cluster hits for one ``(exp_group, mut, budget_tag, seed)`` group."""
+    """Compute HDBSCAN cluster hits for one ``(experiment, mut, budget_tag, seed)`` group."""
     e_by_sel: dict[str, pd.DataFrame] = {}
     ev_by_sel: dict[str, pd.DataFrame] = {}
     for run in group_runs:
@@ -160,7 +196,7 @@ def _cluster_single_group(
         )
         for run in group_runs:
             sel = run["selector"]
-            group_f[(run["experiment"], group_key[1], group_key[2], group_key[3], sel, mcs)] = {
+            group_f[(group_key[0], group_key[1], group_key[2], group_key[3], sel, mcs)] = {
                 "F": res_e[0][sel],
                 "F_valid": res_ev[0][sel],
             }
@@ -184,19 +220,14 @@ def _cluster_single_group(
 
 
 def _compute_hdbscan_for_groups(
-    runs: list[dict[str, Any]],
+    expanded_runs: list[dict[str, Any]],
     embedding_lookup: dict[int, np.ndarray],
     median_dist: float,
 ) -> tuple[dict[tuple[str, str, str, int, str, int], dict[str, int]], list[dict[str, Any]]]:
-    """Compute HDBSCAN ``F`` and ``F_valid`` across ``min_cluster_size in {3, 5, 10}``."""
+    """Compute HDBSCAN ``F`` and ``F_valid`` independently per experiment across ``{3, 5, 10}``."""
     grouped: dict[tuple[str, str, str, int], list[dict[str, Any]]] = defaultdict(list)
-    for run in runs:
-        exp_group = (
-            "exp1_plus_ablations"
-            if run["experiment"] in {"exp1_main", "exp2_ablations"}
-            else run["experiment"]
-        )
-        grouped[(exp_group, run["mut"], run["budget_tag"], run["seed"])].append(run)
+    for run in expanded_runs:
+        grouped[(run["experiment"], run["mut"], run["budget_tag"], run["seed"])].append(run)
 
     per_run_f: dict[tuple[str, str, str, int, str, int], dict[str, int]] = {}
     sensitivity_rows: list[dict[str, Any]] = []
@@ -210,12 +241,12 @@ def _compute_hdbscan_for_groups(
 
 
 def _build_master_frame(
-    runs: list[dict[str, Any]],
+    expanded_runs: list[dict[str, Any]],
     per_run_f: dict[tuple[str, str, str, int, str, int], dict[str, int]],
 ) -> pd.DataFrame:
     """Flatten all per-seed run metrics + default HDBSCAN counts into one DataFrame."""
     records: list[dict[str, Any]] = []
-    for run in runs:
+    for run in expanded_runs:
         m = run["metrics"]
         f_info = per_run_f.get(
             (
@@ -256,9 +287,10 @@ def _build_master_frame(
         }
         for band_name in ("low", "medium", "high"):
             b_data = bands.get(band_name, {"N": 0, "E_valid": 0, "rate": 0.0})
-            rec[f"{band_name}_N"] = b_data["N"]
+            n_band = int(b_data["N"])
+            rec[f"{band_name}_N"] = n_band
             rec[f"{band_name}_E_valid"] = b_data["E_valid"]
-            rec[f"{band_name}_rate"] = b_data["rate"]
+            rec[f"{band_name}_rate"] = float(b_data["rate"]) if n_band > 0 else float("nan")
         records.append(rec)
     return pd.DataFrame(records)
 
@@ -290,9 +322,11 @@ def _write_main_tables(master: pd.DataFrame, output_dir: Path) -> None:
 
 
 def _write_stats_vs_jams(master: pd.DataFrame, output_dir: Path) -> None:
-    """Write ``stats_vs_jams.csv/.md`` comparing M8 against every other selector."""
+    """Write ``stats_vs_jams.csv/.md`` comparing M8 against baselines within each experiment."""
     rows: list[dict[str, Any]] = []
-    for (mut, budget_tag), group in master.groupby(["mut", "budget_tag"], sort=True):
+    for (exp_name, mut, budget_tag), group in master.groupby(
+        ["experiment", "mut", "budget_tag"], sort=True
+    ):
         jams_sub = group[group["selector"] == "M8"]
         if jams_sub.empty:
             continue
@@ -307,6 +341,7 @@ def _write_stats_vs_jams(master: pd.DataFrame, output_dir: Path) -> None:
                 continue
             rows.extend(
                 {
+                    "experiment": exp_name,
                     "mut": mut,
                     "budget_tag": budget_tag,
                     "metric": metric_name,
@@ -332,7 +367,7 @@ def _write_budget_sweep(master: pd.DataFrame, output_dir: Path) -> None:
             "budget": budget,
             "selector": selector,
             "E_valid_mean": round(float(sub["E_valid"].mean()), 3),
-            "E_valid_std": round(float(sub["E_valid"].std(ddof=0)), 3),
+            "E_valid_std": round(_sample_std(sub["E_valid"]), 3),
             "F_valid_mean": round(float(sub["F_valid"].mean()), 3),
             "S_valid_mean": round(float(sub["S_valid"].mean()), 3),
         }
@@ -343,8 +378,16 @@ def _write_budget_sweep(master: pd.DataFrame, output_dir: Path) -> None:
     _save_table(pd.DataFrame(rows), output_dir, "budget_sweep")
 
 
+def _mean_band_rate(series: pd.Series) -> float:
+    """Compute mean severity-band rate across seeds with ``N > 0``, else ``NaN``."""
+    clean = series.dropna()
+    if clean.empty:
+        return float("nan")
+    return round(float(clean.mean()), 4)
+
+
 def _write_severity_bands(master: pd.DataFrame, output_dir: Path) -> None:
-    """Write ``severity_bands.csv/.md``."""
+    """Write ``severity_bands.csv/.md`` (reporting ``NaN`` when a band has ``N == 0``)."""
     sub_df = master[master["experiment"].isin(["exp1_main", "smoke"])]
     rows = [
         {
@@ -352,11 +395,11 @@ def _write_severity_bands(master: pd.DataFrame, output_dir: Path) -> None:
             "budget": budget_tag,
             "selector": selector,
             "low_N": round(float(grp["low_N"].mean()), 2),
-            "low_rate": round(float(grp["low_rate"].mean()), 4),
+            "low_rate": _mean_band_rate(grp["low_rate"]),
             "medium_N": round(float(grp["medium_N"].mean()), 2),
-            "medium_rate": round(float(grp["medium_rate"].mean()), 4),
+            "medium_rate": _mean_band_rate(grp["medium_rate"]),
             "high_N": round(float(grp["high_N"].mean()), 2),
-            "high_rate": round(float(grp["high_rate"].mean()), 4),
+            "high_rate": _mean_band_rate(grp["high_rate"]),
         }
         for (mut, budget_tag, selector), grp in sub_df.groupby(
             ["mut", "budget_tag", "selector"], sort=True
@@ -366,8 +409,15 @@ def _write_severity_bands(master: pd.DataFrame, output_dir: Path) -> None:
 
 
 def _write_ablations(master: pd.DataFrame, output_dir: Path) -> None:
-    """Write ``ablations.csv/.md`` comparing M8 against A1-A4."""
-    abl_df = master[master["selector"].isin(ABLATION_SELECTORS)]
+    """Write ``ablations.csv/.md`` strictly for Exp 2 (or smoke) ablation slices."""
+    exp2_df = master[master["experiment"] == "exp2_ablations"]
+    abl_df = (
+        exp2_df
+        if not exp2_df.empty
+        else master[
+            (master["experiment"] == "smoke") & (master["selector"].isin(ABLATION_SELECTORS))
+        ]
+    )
     rows = [
         {
             "mut": mut,
@@ -433,7 +483,7 @@ def _write_hdbscan_sensitivity(sensitivity_rows: list[dict[str, Any]], output_di
 
 
 def main() -> int:
-    """Aggregate all raw run outputs into summary CSV and Markdown tables."""
+    """Aggregate all raw run outputs into summary CSV/Markdown tables, figures, and report."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = _parse_args()
     runs = _discover_runs(args.results_dir)
@@ -441,12 +491,16 @@ def main() -> int:
         LOGGER.warning("No raw runs found under %s", args.results_dir)
         return 0
 
+    raw_counts = dict(Counter(run["experiment"] for run in runs))
+    expanded_runs = _build_clustering_runs(runs)
     smoke_present = any(r["experiment"] == "smoke" for r in runs)
     embedding_lookup, median_dist = _load_embedding_lookup(
         args.artifacts_dir, smoke_present=smoke_present
     )
-    per_run_f, sensitivity_rows = _compute_hdbscan_for_groups(runs, embedding_lookup, median_dist)
-    master = _build_master_frame(runs, per_run_f)
+    per_run_f, sensitivity_rows = _compute_hdbscan_for_groups(
+        expanded_runs, embedding_lookup, median_dist
+    )
+    master = _build_master_frame(expanded_runs, per_run_f)
 
     _write_main_tables(master, args.output_dir)
     _write_stats_vs_jams(master, args.output_dir)
@@ -456,18 +510,25 @@ def main() -> int:
     _write_time_budget(master, args.output_dir)
     _write_hdbscan_sensitivity(sensitivity_rows, args.output_dir)
 
-    report_lines = [
-        "# JAMS Aggregated Summary Report",
-        "",
-        f"- Total raw runs aggregated: `{len(runs)}`",
-        f"- Experiments: `{sorted(master['experiment'].unique().tolist())}`",
-        f"- MUTs: `{sorted(master['mut'].unique().tolist())}`",
-        f"- Selectors: `{sorted(master['selector'].unique().tolist())}`",
-        "",
-        "All tables were regenerated strictly from raw per-seed files.",
-    ]
-    (args.output_dir / "report.md").write_text("\n".join(report_lines) + "\n", encoding="utf-8")
-    LOGGER.info("Wrote summary tables to %s", args.output_dir)
+    if args.no_figures:
+        report_lines = [
+            "# JAMS Aggregated Summary Report",
+            "",
+            f"- Total raw runs aggregated: `{len(runs)}`",
+            f"- Experiments: `{sorted(raw_counts.keys())}`",
+            f"- MUTs: `{sorted(master['mut'].unique().tolist())}`",
+            f"- Selectors: `{sorted(master['selector'].unique().tolist())}`",
+            "",
+            "All tables were regenerated strictly from raw per-seed files.",
+        ]
+        (args.output_dir / "report.md").write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+    else:
+        generate_figures_and_report(
+            args.output_dir,
+            args.artifacts_dir / "assets_report.json",
+            run_counts=raw_counts,
+        )
+    LOGGER.info("Wrote summary outputs to %s", args.output_dir)
     return 0
 
 

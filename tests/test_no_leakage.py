@@ -3,14 +3,29 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
+import pandas as pd
 import torch
+from torch import nn
 
 from jams.data import NUM_CLASSES, build_pool, create_stratified_split
-from jams.features import fit_pca_and_median_distance, project_with_pca
+from jams.features import (
+    PoolFeatures,
+    compute_knn_indices,
+    fit_pca_and_median_distance,
+    project_with_pca,
+)
+from jams.models import ClassifierWrapper, PreprocessSpec, compute_source_cache
+from jams.runner import RunBudget, RunResources, RunSpec, RunTarget, execute_run
 from jams.seeding import make_rng
-from jams.selectors import SelectorContext
+from jams.selectors import SelectorContext, SelectorHyperparams
 from jams.transforms import DEFAULT_INITIAL_CAPS, CalibrationConfig, calibrate_severity_caps
+from jams.validity import ValidityProxy
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 TOTAL_TEST_IMAGES = 10_000
 
@@ -74,3 +89,60 @@ def test_selector_context_exposes_no_ground_truth_labels() -> None:
     """Verify SelectorContext has no true_labels field."""
     assert not hasattr(SelectorContext, "true_labels")
     assert not hasattr(SelectorContext, "labels")
+
+
+class _DevTinyClassifier(nn.Module):
+    """Minimal linear classifier for verifying dev-run val_pool isolation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = nn.Linear(3 * 32 * 32, NUM_CLASSES)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Flatten 32x32 RGB batch and emit logits."""
+        return self.proj(x.reshape(x.shape[0], -1))
+
+
+def _build_val_dev_resources() -> tuple[RunResources, set[int], set[int]]:
+    """Build synthetic val_pool/eval_pool and RunResources wired strictly to val_pool."""
+    rng = make_rng(99)
+    all_images = torch.from_numpy(rng.uniform(0.0, 1.0, size=(50, 3, 32, 32)).astype(np.float32))
+    all_labels = np.arange(50, dtype=np.int64) % NUM_CLASSES
+    val_pool = build_pool(all_images, all_labels, list(range(15)), name="val_pool")
+    eval_pool = build_pool(all_images, all_labels, list(range(15, 50)), name="eval_pool")
+
+    val_h, comp, mean, mx = fit_pca_and_median_distance(
+        rng.normal(size=(len(val_pool), 32)).astype(np.float32), n_components=16, random_state=42
+    )
+    device = torch.device("cpu")
+    spec = PreprocessSpec(input_size=32, mean=(0.5, 0.5, 0.5), std=(0.5, 0.5, 0.5))
+    mut = ClassifierWrapper("resnet20", _DevTinyClassifier(), device, spec)
+    resources = RunResources(
+        pool=val_pool,
+        features=PoolFeatures(val_h, mx, compute_knn_indices(val_h, k_nn=5), comp, mean),
+        source_cache=compute_source_cache(mut, val_pool, batch_size=15),
+        mut=mut,
+        validity_proxy=ValidityProxy(
+            [ClassifierWrapper(f"v{i}", _DevTinyClassifier(), device, spec) for i in range(3)]
+        ),
+    )
+    return resources, set(val_pool.indices.tolist()), set(eval_pool.indices.tolist())
+
+
+def test_dev_run_on_val_pool_never_touches_eval_pool(tmp_path: Path) -> None:
+    """Verify a resnet20 dev run on val_pool logs only val_pool indices and zero eval_pool ones."""
+    resources, val_set, eval_set = _build_val_dev_resources()
+    out_dir = tmp_path / "dev_run"
+    execute_run(
+        RunSpec(
+            target=RunTarget("dev_tuning", "resnet20", "M3", 0, out_dir),
+            run_budget=RunBudget(budget=20),
+            severity_caps=DEFAULT_INITIAL_CAPS,
+            selector_params=SelectorHyperparams(batch_size=10),
+            resolved_config={"pool": "val_pool", "mut": "resnet20"},
+        ),
+        resources,
+    )
+    logged_indices = set(pd.read_csv(out_dir / "tests.csv")["source_idx"].astype(int).tolist())
+    assert logged_indices.issubset(val_set)
+    assert logged_indices.isdisjoint(eval_set)
