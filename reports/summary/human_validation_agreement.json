@@ -1,0 +1,13 @@
+{
+  "agreement": 0.75,
+  "cohen_kappa": 0.038462,
+  "confusion_matrix": {
+    "fn": 24,
+    "fp": 1,
+    "tn": 1,
+    "tp": 74
+  },
+  "n_annotated": 100,
+  "precision": 0.986667,
+  "recall": 0.755102
+}
