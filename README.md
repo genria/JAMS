@@ -4,15 +4,16 @@ Implementation and evaluation suite for **JAMS (Joint, Adaptive Metamorphic Sele
 
 ## Repository Layout
 
-- `Containerfile` — Lean `ubuntu:26.04` image using `uv` exclusively (Python 3.12, CUDA 12.8 PyTorch).
-- `pyproject.toml` & `uv.lock` — Pinned dependencies and strict `ruff` + `pylint` (10.00/10) configurations.
+- `Containerfile` — `ubuntu:26.04` image using `uv` (Python 3.12, CUDA 12.8 PyTorch).
+- `pyproject.toml` & `uv.lock` — Pinned Python dependencies.
 - `configs/` — YAML experiment configs (`assets.yaml`, `smoke.yaml`, `exp1_main.yaml`, `exp2_ablations.yaml`, `exp3_time_budget.yaml`, `human_val.yaml`).
-- `src/jams/` — Core package (`seeding.py`, `data.py`, `transforms.py`, `features.py`, `models.py`, `validity.py`, `selectors.py`, `runner.py`, `metrics.py`, `figures.py`, `human_validation.py`).
-- `scripts/` — CLI entrypoints (`check_gpu.py`, `prepare_assets.py`, `run_experiment.py`, `run_time_budget.py`, `aggregate_results.py`, `generate_figures.py`, `export_human_validation.py`, `score_human_validation.py`).
-- `tests/` — Focused `pytest` suite (`test_splits.py`, `test_no_leakage.py`, `test_metrics.py`, `test_seeding.py`, `test_human_validation.py`).
+- `scripts/` — Experiment CLI entrypoints (`check_gpu.py`, `prepare_assets.py`, `run_experiment.py`, `run_time_budget.py`, `aggregate_results.py`, `generate_figures.py`, `export_human_validation.py`, `score_human_validation.py`).
+- `src/jams/` — Core implementation used by `scripts/`.
 - `reports/` — Committed reference outputs (`reports/summary/` tables, figures, `report.md`, and `human_validation_agreement.json`; `reports/human_validation/` blinded Exp 5 bundle, annotator sheets, and `proxy_key.csv`).
 
-## Quickstart (Persistent Podman Container)
+## Setup (Persistent Podman Container)
+
+Run from the repository root:
 
 ```bash
 # 1. Build container image
@@ -29,26 +30,23 @@ podman run -d --name jams \
 
 # 3. Verify GPU visibility and CUDA kernel execution
 podman exec jams uv run python scripts/check_gpu.py
+```
 
-# 4. Run strict linting and formatting checks
-podman exec jams uv run ruff check src scripts tests
-podman exec jams uv run ruff format --check src scripts tests
-podman exec jams uv run pylint src scripts tests
+### Optional: End-to-End Smoke Test (< 3 minutes)
 
-# 5. Run unit tests
-podman exec jams uv run pytest -v
+To verify the pipeline quickly before running the full suite:
 
-# 6. Run end-to-end smoke test (< 3 minutes)
+```bash
 podman exec jams uv run python scripts/run_experiment.py --config configs/smoke.yaml --seeds 0 1
 podman exec jams uv run python scripts/aggregate_results.py --results-dir results --output-dir results/summary
 ```
 
 ## Full Experiment Suite
 
-Run the commands below in order from the repository root after completing Quickstart steps 1–3. If you ran the Quickstart smoke test (step 6), clear `results/smoke` and `results/summary` first so smoke runs are not merged into Exp 4 tables.
+Run the commands below in order from the repository root after completing Setup steps 1–3. If you ran the optional smoke test above, clear `results/smoke` and `results/summary` first so smoke runs are not merged into Exp 4 tables.
 
 ```bash
-# 0. Remove any prior Quickstart smoke-test outputs before running the full suite
+# 0. Remove any prior smoke-test outputs before running the full suite
 rm -rf results/smoke results/summary
 
 # Exp 0: Model fine-tuning, feature extraction, and severity calibration
@@ -104,12 +102,12 @@ podman exec jams uv run python scripts/generate_figures.py --summary-dir results
 
 > **Note on pairing keys and sheets:** Do not pair `reports/human_validation/human_eval_sheet_annotator_*.csv` with a freshly exported `results/human_validation/proxy_key.csv` unless both `proxy_key.csv` files match row-for-row on `source_idx`, `tau`, `s_bar`, `s_physical`, and `transform_seed`. `score_human_validation.py` only validates `sample_id` matching (`sample_001`..`sample_220`), so even a single proxy-prediction difference from re-trained Exp 0 models changes the sampled items and shuffle order and will silently produce invalid scores. To score a newly trained Exp 0 validity proxy against the committed human ratings without re-annotating, re-evaluate the new proxy on the exact 220 `(source_idx, tau, s_bar, s_physical, transform_seed)` samples from `reports/human_validation/proxy_key.csv` to build an updated key before running `score_human_validation.py`.
 
-## Exp 5: Human Validation Audit
+## Exp 5: Human Validation Audit Overview
 
 `configs/human_val.yaml` configures a blinded 220-sample audit sampled strictly from `eval_pool`:
 
-- **Main audit (`200` samples):** Exactly balanced 50/50 (`100` `proxy_valid`, `100` `proxy_invalid`) across the 5 transforms (`20` valid + `20` invalid per transform) with no silent backfill.
-- **Beyond-cap sentinel controls (`20` samples):** Shuffled extreme-severity transforms (`s_bar > 1.0`) evaluated without proxy filtering to directly measure proxy false acceptance on destroyed images.
-- **Multi-annotator scoring (`3` independent annotators):** `scripts/score_human_validation.py` validates all annotator sheets against `proxy_key.csv` and reports inter-annotator agreement (Fleiss' kappa, pairwise Cohen's kappa, unanimous agreement), majority-vote and consensus-subset proxy metrics (agreement, Cohen's kappa, PABAK, MCC, precision, recall, specificity, FPR with 95% Wilson and deterministic bootstrap CIs), stratified breakdowns, sentinel false-acceptance rates, and optional Bayes prevalence reweighting (`--population-valid-rate`).
+- **Main audit (`200` samples):** Balanced 50/50 (`100` `proxy_valid`, `100` `proxy_invalid`) across the 5 transforms (`20` valid + `20` invalid per transform).
+- **Beyond-cap sentinel controls (`20` samples):** Shuffled extreme-severity transforms (`s_bar > 1.0`) evaluated without proxy filtering to measure proxy false acceptance on destroyed images.
+- **Multi-annotator scoring (`3` independent annotators):** `scripts/score_human_validation.py` scores all completed sheets against `proxy_key.csv` and writes inter-annotator agreement, proxy diagnostics, stratified breakdowns, sentinel false-acceptance rates, and optional Bayes prevalence reweighting (`--population-valid-rate`) to JSON.
 
 Completed Exp 5 reference outputs and summary metrics are committed under `reports/human_validation/`, `reports/summary/human_validation_agreement.json`, and `reports/summary/report.md`.
