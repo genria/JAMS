@@ -31,12 +31,12 @@
 
 ## Exp 5: Human Validation of Semantic Validity Proxy
 
-- Annotated samples: `100`
-- Raw agreement: `0.7500` (75.0%)
-- Proxy precision vs. human: `0.9867`
-- Proxy recall vs. human: `0.7551`
-- Cohen's kappa: `0.0385`
-- Confusion matrix: `TP=74, TN=1, FP=1, FN=24`
+- Main audit samples (`majority_vote`, `3` annotator(s)): `200` (`proxy_valid=100`, `proxy_invalid=100`)
+- Inter-annotator agreement (main audit): Fleiss' kappa = `0.0456`, mean pairwise Cohen's kappa = `0.1929`, unanimous agreement = `0.6250`
+- Primary ground-truth agreement (`majority_vote`): `0.5300`, Cohen's kappa = `0.0600`, PABAK = `0.0600`
+- Proxy diagnostics: precision = `0.9700`, recall = `0.5160`, specificity = `0.7500`, FPR = `0.2500` (95% Wilson CI `[0.0889, 0.5323]`)
+- Confusion matrix: `TP=97, TN=9, FP=3, FN=91`
+- Beyond-cap sentinel controls (`n=20`): human-invalid rate = `0.8000`, proxy-invalid rate = `0.6500`, proxy false-acceptance rate = `0.1875` (95% Wilson CI `[0.0659, 0.4301]`)
 
 ## Generated Figures
 
