@@ -43,6 +43,8 @@ podman exec jams uv run python scripts/aggregate_results.py --results-dir result
 
 ## Full Experiment Suite
 
+End-to-end runtime on a single GPU is 5-6 hours.
+
 Run the commands below in order from the repository root after completing Setup steps 1–3. If you ran the optional smoke test above, clear `results/smoke` and `results/summary` first so smoke runs are not merged into Exp 4 tables.
 
 ```bash
