@@ -303,11 +303,95 @@ def _plot_hdbscan_sensitivity(hdb_df: pd.DataFrame, out_path: Path) -> bool:
     return True
 
 
+def _fmt_metric(value: float | None) -> str:
+    """Format an optional metric float to four decimals, or ``N/A`` when ``None``."""
+    return "N/A" if value is None else f"{value:.4f}"
+
+
+def _fmt_ci(ci: list[float] | None) -> str:
+    """Format an optional 2-element confidence interval, or ``N/A`` when ``None``."""
+    return "N/A" if ci is None else f"[{ci[0]:.4f}, {ci[1]:.4f}]"
+
+
+def _format_human_val_new_schema(hv: dict[str, Any]) -> list[str]:
+    """Render Markdown summary lines for the multi-annotator Exp 5 JSON schema."""
+    main_audit: dict[str, Any] = hv["main_audit"]
+    primary_key = str(main_audit["primary_ground_truth"])
+    if primary_key in main_audit:
+        primary = main_audit[primary_key]
+    else:
+        primary = main_audit["per_annotator"][primary_key]
+
+    cm = primary["confusion_matrix"]
+    fpr_ci = primary.get("wilson_ci_95", {}).get("false_positive_rate")
+    lines = [
+        (
+            f"- Main audit samples (`{primary_key}`, `{hv.get('n_annotators', 1)}` annotator(s)): "
+            f"`{primary['n_annotated']}` (`proxy_valid={primary['n_proxy_valid']}`, "
+            f"`proxy_invalid={primary['n_proxy_invalid']}`)"
+        ),
+    ]
+
+    iaa_root = hv.get("inter_annotator_agreement")
+    if isinstance(iaa_root, dict) and "main_audit" in iaa_root:
+        iaa = iaa_root["main_audit"]
+        lines.append(
+            f"- Inter-annotator agreement (main audit): "
+            f"Fleiss' kappa = `{_fmt_metric(iaa.get('fleiss_kappa'))}`, "
+            f"mean pairwise Cohen's kappa = `{_fmt_metric(iaa.get('mean_pairwise_cohen_kappa'))}`, "
+            f"unanimous agreement = `{_fmt_metric(iaa.get('raw_agreement'))}`"
+        )
+
+    lines.extend(
+        [
+            (
+                f"- Primary ground-truth agreement (`{primary_key}`): "
+                f"`{_fmt_metric(primary.get('agreement'))}`, "
+                f"Cohen's kappa = `{_fmt_metric(primary.get('cohen_kappa'))}`, "
+                f"PABAK = `{_fmt_metric(primary.get('pabak'))}`"
+            ),
+            (
+                f"- Proxy diagnostics: precision = `{_fmt_metric(primary.get('precision'))}`, "
+                f"recall = `{_fmt_metric(primary.get('recall'))}`, "
+                f"specificity = `{_fmt_metric(primary.get('specificity'))}`, "
+                f"FPR = `{_fmt_metric(primary.get('false_positive_rate'))}` "
+                f"(95% Wilson CI `{_fmt_ci(fpr_ci)}`)"
+            ),
+            f"- Confusion matrix: `TP={cm['tp']}, TN={cm['tn']}, FP={cm['fp']}, FN={cm['fn']}`",
+        ]
+    )
+
+    sentinels = hv.get("sentinel_controls")
+    if isinstance(sentinels, dict):
+        s_ci = sentinels.get("wilson_ci_95", {}).get("proxy_false_acceptance_rate")
+        lines.append(
+            f"- Beyond-cap sentinel controls (`n={sentinels['n_sentinels']}`): "
+            f"human-invalid rate = `{_fmt_metric(sentinels.get('human_invalid_rate'))}`, "
+            f"proxy-invalid rate = `{_fmt_metric(sentinels.get('proxy_invalid_rate'))}`, "
+            "proxy false-acceptance rate = "
+            f"`{_fmt_metric(sentinels.get('proxy_false_acceptance_rate'))}` "
+            f"(95% Wilson CI `{_fmt_ci(s_ci)}`)"
+        )
+
+    pop_adj = hv.get("population_adjusted") or main_audit.get("population_adjusted")
+    if isinstance(pop_adj, dict):
+        lines.append(
+            "- Population-adjusted (Bayes post-stratified at "
+            f"`pi_1={_fmt_metric(pop_adj.get('population_proxy_valid_rate'))}`): "
+            f"agreement = `{_fmt_metric(pop_adj.get('agreement'))}`, "
+            f"specificity = `{_fmt_metric(pop_adj.get('specificity'))}`, "
+            f"FPR = `{_fmt_metric(pop_adj.get('false_positive_rate'))}`"
+        )
+    return lines
+
+
 def _format_human_val_section(human_val_path: Path) -> list[str]:
     """Build Markdown lines summarizing Exp 5 human-validation agreement."""
     if not human_val_path.exists():
         return ["_Human validation agreement not yet scored._"]
     hv: dict[str, Any] = json.loads(human_val_path.read_text(encoding="utf-8"))
+    if "main_audit" in hv:
+        return _format_human_val_new_schema(hv)
     cm = hv["confusion_matrix"]
     return [
         f"- Annotated samples: `{hv['n_annotated']}`",

@@ -7,11 +7,15 @@ import argparse
 import json
 import logging
 from pathlib import Path
-from typing import Any
 
-import numpy as np
 import pandas as pd
-from sklearn.metrics import cohen_kappa_score
+
+from jams.human_validation import (
+    DEFAULT_BOOTSTRAP_N,
+    DEFAULT_SEED,
+    ScoringConfig,
+    score_human_validation,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -20,51 +24,51 @@ def _parse_args() -> argparse.Namespace:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(description="Score human validation agreement.")
     parser.add_argument(
-        "--annotated", type=Path, required=True, help="Filled human_eval_sheet.csv."
+        "--annotated",
+        nargs="+",
+        type=Path,
+        required=True,
+        help="One or more completed human_eval_sheet CSV files.",
     )
     parser.add_argument("--key", type=Path, required=True, help="Proxy ground-truth proxy_key.csv.")
     parser.add_argument("--output", type=Path, required=True, help="Output agreement JSON path.")
+    parser.add_argument(
+        "--population-valid-rate",
+        type=float,
+        default=None,
+        help="Optional population proxy-valid prevalence pi_1 in (0, 1) for Bayes reweighting.",
+    )
+    parser.add_argument(
+        "--bootstrap-n",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_N,
+        help="Number of bootstrap replicates for percentile 95%% CIs (default: 2000).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="Deterministic seed for bootstrap resampling (default: 42).",
+    )
     return parser.parse_args()
 
 
-def _compute_agreement_stats(y_human: np.ndarray, y_proxy: np.ndarray) -> dict[str, Any]:
-    """Compute agreement, precision, recall, confusion matrix, and Cohen's kappa."""
-    tp = int(np.sum((y_proxy == 1) & (y_human == 1)))
-    tn = int(np.sum((y_proxy == 0) & (y_human == 0)))
-    fp = int(np.sum((y_proxy == 1) & (y_human == 0)))
-    fn = int(np.sum((y_proxy == 0) & (y_human == 1)))
-
-    precision = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.0
-    recall = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
-    kappa = 1.0 if np.array_equal(y_human, y_proxy) else float(cohen_kappa_score(y_human, y_proxy))
-    return {
-        "n_annotated": len(y_human),
-        "agreement": round(float(np.mean(y_proxy == y_human)), 6),
-        "precision": round(precision, 6),
-        "recall": round(recall, 6),
-        "cohen_kappa": round(kappa, 6),
-        "confusion_matrix": {"tp": tp, "tn": tn, "fp": fp, "fn": fn},
-    }
-
-
 def main() -> int:
-    """Read annotated sheet and proxy key, then write agreement JSON."""
+    """Read annotated sheets and proxy key, then write multi-annotator agreement JSON."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = _parse_args()
 
-    human_df = pd.read_csv(args.annotated)
+    annotator_dfs = {
+        f"annotator_{idx}": pd.read_csv(path) for idx, path in enumerate(args.annotated, start=1)
+    }
     key_df = pd.read_csv(args.key)
-    merged = key_df.merge(
-        human_df[["sample_id", "human_valid"]], on="sample_id", how="inner"
-    ).dropna(subset=["human_valid"])
-    if merged.empty:
-        msg = "No annotated rows found in human_eval_sheet.csv."
-        raise ValueError(msg)
-
-    result = _compute_agreement_stats(
-        merged["human_valid"].astype(int).to_numpy(),
-        merged["proxy_valid"].astype(int).to_numpy(),
+    cfg = ScoringConfig(
+        population_valid_rate=args.population_valid_rate,
+        bootstrap_n=args.bootstrap_n,
+        seed=args.seed,
     )
+    result = score_human_validation(annotator_dfs, key_df, config=cfg)
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     LOGGER.info("Wrote human validation agreement to %s", args.output)
