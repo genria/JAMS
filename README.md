@@ -113,3 +113,9 @@ podman exec jams uv run python scripts/generate_figures.py --summary-dir results
 - **Multi-annotator scoring (`3` independent annotators):** `scripts/score_human_validation.py` scores all completed sheets against `proxy_key.csv` and writes inter-annotator agreement, proxy diagnostics, stratified breakdowns, sentinel false-acceptance rates, and optional Bayes prevalence reweighting (`--population-valid-rate`) to JSON.
 
 Completed Exp 5 reference outputs and summary metrics are committed under `reports/human_validation/`, `reports/summary/human_validation_agreement.json`, and `reports/summary/report.md`.
+
+## License
+
+Original code, configs, and evaluation artifacts in this repository are licensed under the [MIT License](LICENSE).
+
+Third-party assets—including the CIFAR-10 dataset (and derived images under `reports/human_validation/images/`) and pretrained model weights from `torchvision`, `timm`, and `chenyaofo/pytorch-cifar-models`—remain subject to their respective upstream terms.
